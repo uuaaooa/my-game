@@ -9,17 +9,31 @@ const screenHeight = 600;
 const laneCount = 6;
 const laneWidth = screenWidth / laneCount;
 const dividerWidth = 2;
+const laneColors = ["#38bdf8", "#818cf8", "#f472b6", "#fb923c", "#a3e635", "#2dd4bf"];
 
 // ===== 적의 개수와 크기: 이 값을 바꾸면 한꺼번에 조절할 수 있습니다. =====
 const enemyCount = 3;
 const enemySize = 30;
 const itemScore = 10; // 아이템 하나를 먹으면 얻는 점수입니다.
+const targetScore = 500;
+const highScoreKey = "game-it.highScore";
 let score = 0;
+let highScore = 0;
+try {
+  const savedScore = Number(window.localStorage.getItem(highScoreKey));
+  if (Number.isFinite(savedScore) && savedScore > 0) highScore = savedScore;
+} catch {
+  // 저장소에 접근할 수 없으면 현재 페이지에서 최고 점수를 기록합니다.
+}
 const maxMisses = 20; // 이 개수만큼 노트를 놓치면 게임이 끝납니다.
 let missedCount = 0;
-let isGameOver = false;
+let gameState = "start";
 let lastBiteTime = -Infinity;
-let showDebug = true;
+const cloneCooldown = 10000;
+const cloneDuration = 3000;
+let nextCloneAt = 0;
+let clone = null;
+let showDebug = false;
 let showHitbox = showDebug;
 
 // 게임이 끝났을 때만 보여 줄 재시작 버튼입니다.
@@ -46,6 +60,7 @@ const keys = {};
 
 // 각 적의 위치, 속도, 크기를 객체로 묶어서 배열에 담습니다.
 const enemies = [];
+const noteBursts = [];
 // ===== ③ 이벤트 =====
 restartButton.addEventListener("click", restartGame);
 
@@ -56,11 +71,22 @@ restartButton.addEventListener("click", restartGame);
 
 // 이벤트에서는 키 상태만 기록하고, 실제 이동은 게임 루프에서 계산합니다.
 document.addEventListener("keydown", (event) => {
-  if (event.code === "KeyD" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
+  preventGameKeyScroll(event);
+  if (gameState === "start") {
+    gameState = "playing";
+    nextCloneAt = performance.now() + cloneCooldown;
+  } else if ((gameState === "gameOver" || gameState === "gameClear") && event.code === "KeyR" && !event.repeat) {
+    restartGame();
+  } else if (gameState === "playing" && event.code === "KeyT" && !event.repeat) {
+    const now = performance.now();
+    if (now >= nextCloneAt) {
+      clone = { x: playerX, y: playerY, expiresAt: now + cloneDuration, lastBiteTime: -Infinity };
+      nextCloneAt = now + cloneCooldown;
+    }
+  } else if (event.code === "KeyD" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) {
     showDebug = !showDebug;
     showHitbox = showDebug;
   }
-  preventGameKeyScroll(event);
   keys[event.key] = true;
 });
 
@@ -71,7 +97,7 @@ document.addEventListener("keyup", (event) => {
 
 // 게임 화면의 왼쪽/오른쪽 절반을 클릭하면 해당 방향으로 한 칸 이동합니다.
 canvas.addEventListener("click", (event) => {
-  if (isGameOver) return;
+  if (gameState !== "playing") return;
   const bounds = canvas.getBoundingClientRect();
   const direction = event.clientX < bounds.left + bounds.width / 2 ? -1 : 1;
   playerX += direction * laneWidth;
@@ -110,9 +136,12 @@ function resetNotes() {
 // 점수, 입력 상태, 플레이어와 노트를 모두 처음 상태로 되돌립니다.
 function restartGame() {
   lastBiteTime = -Infinity;
+  clone = null;
+  nextCloneAt = performance.now() + cloneCooldown;
+  noteBursts.length = 0;
   score = 0;
   missedCount = 0;
-  isGameOver = false;
+  gameState = "playing";
   playerX = laneWidth * 2.5 - playerWidth / 2;
   playerY = judgmentY + (judgmentHeight - playerHeight) / 2;
   for (const key in keys) keys[key] = false;
@@ -121,7 +150,27 @@ function restartGame() {
 }
 
 
-function updateGame() {
+function touchesNote(x, y, note) {
+  return x <= note.x + laneWidth &&
+    x + playerWidth >= note.x &&
+    y <= note.y + note.size &&
+    y + playerHeight >= note.y;
+}
+
+function finishGame(result) {
+  gameState = result;
+  restartButton.hidden = false;
+  if (score <= highScore) return;
+
+  highScore = score;
+  try {
+    window.localStorage.setItem(highScoreKey, String(highScore));
+  } catch {
+    // 저장에 실패해도 현재 페이지의 최고 점수는 표시합니다.
+  }
+}
+
+function updateGame(now) {
   // ===== 2. 계산: 플레이어와 적의 위치를 바꿉니다. =====
   // 각 방향을 따로 확인하므로 두 키를 함께 누르면 대각선으로 이동합니다.
   if (keys.ArrowLeft) playerX -= playerSpeed;
@@ -138,16 +187,16 @@ function updateGame() {
     const enemy = enemies[i];
     enemy.y += enemy.speed; // y가 커질수록 화면 아래로 움직입니다.
 
-    // 초록색 물체를 아이템으로 사용하며, 실제 그리는 가로 폭으로 접촉을 확인합니다.
-    const isTouching =
-      playerX <= enemy.x + laneWidth &&
-      playerX + playerWidth >= enemy.x &&
-      playerY <= enemy.y + enemy.size &&
-      playerY + playerHeight >= enemy.y;
-
-    if (isTouching) {
+    const playerCaught = touchesNote(playerX, playerY, enemy);
+    const cloneCaught = clone !== null && touchesNote(clone.x, clone.y, enemy);
+    if (playerCaught || cloneCaught) {
       score += itemScore;
-      lastBiteTime = performance.now();
+      if (playerCaught) {
+        lastBiteTime = now;
+      } else {
+        clone.lastBiteTime = now;
+      }
+      noteBursts.push({ note: enemy, startedAt: now });
       enemies.splice(i, 1); // 닿은 아이템 객체를 배열에서 제거합니다.
       // 같은 속도와 크기의 새 아이템을 화면 위쪽의 랜덤한 칸에 만듭니다.
       enemies.push({
@@ -156,6 +205,10 @@ function updateGame() {
         speed: enemy.speed,
         size: enemy.size,
       });
+      if (score >= targetScore) {
+        finishGame("gameClear");
+        return;
+      }
       continue;
     }
 
@@ -163,8 +216,7 @@ function updateGame() {
     if (enemy.y >= canvas.height) {
       missedCount += 1;
       if (missedCount >= maxMisses) {
-        isGameOver = true;
-        restartButton.hidden = false;
+        finishGame("gameOver");
         return; // 게임이 끝난 프레임부터 나머지 이동과 판정을 멈춥니다.
       }
       enemy.x = Math.floor(Math.random() * laneCount) * laneWidth;
@@ -192,7 +244,6 @@ function drawDebug() {
   }
 
   // 점수판 아래에 표시하고, 게임 오버 화면에서도 읽을 수 있게 합니다.
-  const gameState = isGameOver ? "gameOver" : "playing";
   const lines = [
     "DEBUG [D: 켜기/끄기]",
     `플레이어 x: ${playerX.toFixed(1)}, y: ${playerY.toFixed(1)}`,
@@ -210,55 +261,108 @@ function drawDebug() {
   ctx.restore();
 }
 
-// ===== ⑤ 게임 루프 =====
-function gameLoop() {
-  // 게임 오버 상태에서는 위치와 점수를 갱신하지 않습니다.
-  if (!isGameOver) updateGame();
+function drawStartScreen() {
+  const centerX = canvas.width / 2;
+  const centerY = canvas.height / 2;
 
-  // 이전 프레임의 그림을 지웁니다.
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-  // ===== 3. 그리기: 배경과 물체를 새 위치에 다시 그립니다. =====
-  ctx.fillStyle = "white";
+  ctx.save();
+  ctx.fillStyle = "#0f172a";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "bold 64px sans-serif";
+  ctx.fillText("게임 잇", centerX, centerY - 70);
+  ctx.font = "24px sans-serif";
+  ctx.fillText(`${targetScore}점을 모을 떄까지 살아남기`, centerX, centerY + 10);
+  ctx.fillText("방향키로 이동", centerX, centerY + 50);
 
-  // 화면 아래쪽의 회색 판정 줄을 그립니다.
-  ctx.fillStyle = "#aaa";
-  ctx.fillRect(judgmentX, judgmentY, judgmentWidth, judgmentHeight);
+  ctx.font = "16px sans-serif";
+  ctx.fillStyle = "#bae6fd";
+  ctx.globalAlpha = Math.floor(performance.now() / 600) % 2 === 0 ? 1 : 0.45;
+  ctx.fillText("아무 키나 눌러 시작", centerX, canvas.height - 65);
+  ctx.restore();
+}
 
-  // 여섯 레인을 나누는 검은 세로선을 그립니다.
-  ctx.strokeStyle = "black";
-  ctx.lineWidth = dividerWidth;
-  for (let i = 1; i < laneCount; i++) {
-    const x = laneWidth * i;
-    ctx.beginPath();
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, canvas.height);
-    ctx.stroke();
+function drawNote(note) {
+  const lane = Math.round(note.x / laneWidth);
+  const x = note.x + 8;
+  const width = laneWidth - 16;
+  const height = 18;
+  const y = note.y + (note.size - height) / 2;
+  const color = laneColors[lane];
+
+  ctx.save();
+  ctx.shadowColor = "rgba(203, 213, 225, 0.35)";
+  ctx.shadowBlur = 5;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.roundRect(x, y, width, height, 5);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#9ca3af";
+  ctx.stroke();
+  ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+  ctx.fillRect(x + 6, y + 3, width - 12, 2);
+  ctx.fillStyle = "rgba(15, 23, 42, 0.25)";
+  ctx.fillRect(x + 6, y + height - 4, width - 12, 2);
+  ctx.restore();
+}
+
+function drawNoteBursts(now) {
+  const duration = 320;
+  for (let i = noteBursts.length - 1; i >= 0; i--) {
+    const { note, startedAt } = noteBursts[i];
+    const progress = (now - startedAt) / duration;
+    if (progress >= 1) {
+      noteBursts.splice(i, 1);
+      continue;
+    }
+
+    const centerX = note.x + laneWidth / 2;
+    const centerY = note.y + note.size / 2;
+    const opacity = (1 - progress) ** 2;
+    ctx.save();
+    ctx.globalAlpha = opacity;
+    ctx.fillStyle = "#fff7d6";
+    ctx.shadowColor = laneColors[Math.round(note.x / laneWidth)];
+    ctx.shadowBlur = 10;
+    ctx.fillRect(note.x + 10, centerY - 2, laneWidth - 20, 4);
+
+    for (let spark = 0; spark < 8; spark++) {
+      const angle = spark * Math.PI / 4;
+      const x = centerX + Math.cos(angle) * (16 + 60 * progress);
+      const y = centerY + Math.sin(angle) * (5 + 34 * progress);
+      const size = (spark % 2 === 0 ? 5 : 3) * (1 - progress);
+      ctx.beginPath();
+      ctx.moveTo(x, y - size);
+      ctx.lineTo(x + size / 2, y);
+      ctx.lineTo(x, y + size);
+      ctx.lineTo(x - size / 2, y);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
   }
+}
 
-  // 적의 가로는 한 칸 전체를 채우고, 세로는 각 객체의 크기로 그립니다.
-  ctx.fillStyle = "green";
-  for (const enemy of enemies) {
-    ctx.fillRect(enemy.x, enemy.y, laneWidth, enemy.size);
-  }
-
+function drawPlayer(x, y, biteAge, isClone = false) {
   // 위쪽이 살짝 파인 동그란 캐릭터를 그립니다.
   ctx.save();
-  ctx.translate(playerX, playerY);
+  ctx.translate(x, y);
   ctx.scale(playerWidth / 28, playerHeight / 30);
 
   // 가까운 노트를 향해 입을 벌리고, 먹은 뒤에는 두 번 오물거립니다.
-  const biteAge = performance.now() - lastBiteTime;
   const biteProgress = Math.min(biteAge / 420, 1);
   const chewing = biteAge < 420
     ? Math.sin(biteProgress * Math.PI * 2) ** 2
     : 0;
   let anticipation = 0;
-  if (!isGameOver) {
+  if (gameState === "playing") {
     for (const enemy of enemies) {
-      const gap = playerY - (enemy.y + enemy.size);
-      if (playerX < enemy.x + laneWidth && playerX + playerWidth > enemy.x && gap >= 0 && gap < 75) {
+      const gap = y - (enemy.y + enemy.size);
+      if (x < enemy.x + laneWidth && x + playerWidth > enemy.x && gap >= 0 && gap < 75) {
         anticipation = Math.max(anticipation, 1 - gap / 75);
       }
     }
@@ -270,9 +374,9 @@ function gameLoop() {
 
   // 몸체의 윤곽을 직접 그려서 홈 안으로 배경이 보이게 합니다.
   const bodyColor = ctx.createLinearGradient(0, 0, 0, 30);
-  bodyColor.addColorStop(0, "#8ceaff");
-  bodyColor.addColorStop(0.5, "#38bdf8");
-  bodyColor.addColorStop(1, "#2563eb");
+  bodyColor.addColorStop(0, isClone ? "#fde68a" : "#8ceaff");
+  bodyColor.addColorStop(0.5, isClone ? "#fbbf24" : "#38bdf8");
+  bodyColor.addColorStop(1, isClone ? "#ea580c" : "#2563eb");
   ctx.beginPath();
   ctx.moveTo(mouthLeft, 2);
   ctx.bezierCurveTo(mouthLeft + 1, mouthDepth, mouthRight - 1, mouthDepth, mouthRight, 2);
@@ -283,7 +387,7 @@ function gameLoop() {
   ctx.closePath();
   ctx.fillStyle = bodyColor;
   ctx.fill();
-  ctx.strokeStyle = "#164e8a";
+  ctx.strokeStyle = isClone ? "#92400e" : "#164e8a";
   ctx.lineWidth = 1.5;
   ctx.stroke();
 
@@ -345,25 +449,97 @@ function gameLoop() {
     ctx.restore();
   }
   ctx.restore();
+}
+
+// ===== ⑤ 게임 루프 =====
+function gameLoop() {
+  const now = performance.now();
+  if (clone && now >= clone.expiresAt) clone = null;
+  if (gameState === "playing") updateGame(now);
+
+  // 이전 프레임의 그림을 지웁니다.
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (gameState === "start") {
+    drawStartScreen();
+    requestAnimationFrame(gameLoop);
+    return;
+  }
+
+  // ===== 3. 그리기: 배경과 물체를 새 위치에 다시 그립니다. =====
+  ctx.fillStyle = "#0b1020";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.fillStyle = "#141c30";
+  for (let i = 1; i < laneCount; i += 2) {
+    ctx.fillRect(i * laneWidth, 0, laneWidth, canvas.height);
+  }
+
+  // 판정 구간 위쪽에 레인별 색을 입힌 판정선을 표시합니다.
+  ctx.fillStyle = "#202d47";
+  ctx.fillRect(judgmentX, judgmentY, judgmentWidth, judgmentHeight);
+  laneColors.forEach((color, lane) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(lane * laneWidth + 2, judgmentY, laneWidth - 4, 3);
+  });
+
+  // 여섯 레인을 나누는 세로선을 그립니다.
+  ctx.strokeStyle = "#2d3a55";
+  ctx.lineWidth = dividerWidth;
+  for (let i = 1; i < laneCount; i++) {
+    const x = laneWidth * i;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+
+  for (const enemy of enemies) {
+    drawNote(enemy);
+  }
+  drawNoteBursts(now);
+
+  drawPlayer(playerX, playerY, now - lastBiteTime);
+  if (clone) {
+    drawPlayer(clone.x, clone.y, now - clone.lastBiteTime, true);
+  }
 
   // 다른 물체 위에 점수를 그려서 왼쪽 위에서 확인할 수 있게 합니다.
-  ctx.fillStyle = "black";
+  ctx.fillStyle = "#f8fafc";
   ctx.font = "24px sans-serif";
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   ctx.fillText(`점수: ${score}`, 10, 10);
   ctx.fillText(`놓친 노트: ${missedCount} / ${maxMisses}`, 10, 42);
+  if (gameState === "playing") {
+    const cooldown = Math.max(0, Math.ceil((nextCloneAt - now) / 1000));
+    const cloneStatus = clone
+      ? `분신 활동 중 · ${Math.ceil((clone.expiresAt - now) / 1000)}초`
+      : cooldown > 0 ? `분신 [T] · ${cooldown}초` : "분신 [T] · 사용 가능";
+    ctx.textAlign = "right";
+    ctx.font = "18px sans-serif";
+    ctx.fillText(cloneStatus, canvas.width - 12, 14);
+  }
 
-  if (isGameOver) {
-    // 멈춘 게임 화면 위에 게임 오버 안내를 표시합니다.
+  if (gameState === "gameOver" || gameState === "gameClear") {
+    // 멈춘 게임 화면 위에 결과를 표시합니다.
     ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "white";
     ctx.font = "40px sans-serif";
     ctx.textAlign = "center";
-    ctx.fillText("게임 오버", canvas.width / 2, canvas.height / 2 - 30);
+    const resultMessage = gameState === "gameClear" ? "게임 클리어" : "게임 오버";
+    ctx.fillText(resultMessage, canvas.width / 2, canvas.height / 2 - 30);
     ctx.font = "24px sans-serif";
-    ctx.fillText(`최종 점수: ${score}`, canvas.width / 2, canvas.height / 2 + 25);
+    if (gameState === "gameOver") {
+      ctx.fillStyle = "#fde68a";
+      ctx.fillText(`최고 기록: ${score}점`, canvas.width / 2, canvas.height / 2 + 25);
+    } else {
+      ctx.fillText(`최종 점수: ${score}`, canvas.width / 2, canvas.height / 2 + 25);
+      ctx.font = "20px sans-serif";
+      ctx.fillStyle = "#fde68a";
+      ctx.fillText(`최고 점수: ${highScore}`, canvas.width / 2, canvas.height / 2 + 55);
+    }
   }
 
   drawDebug();

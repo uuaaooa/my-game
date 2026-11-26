@@ -6,15 +6,20 @@ body {
   background: #333;
 }
 
+.game-stage {
+  position: relative;
+}
+
 #game {
+  display: block;
   border: 1px solid #111111;
 }
 
 /* 게임 오버 안내 아래에 재시작 버튼을 표시합니다. */
 #restart-button {
-  position: fixed;
+  position: absolute;
   left: 50%;
-  top: calc(50% + 90px);
+  top: calc(50% + 120px);
   transform: translateX(-50%);
   padding: 12px 28px;
   font-size: 24px;

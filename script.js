@@ -28,6 +28,8 @@ try {
 const maxMisses = 20; // 이 개수만큼 노트를 놓치면 게임이 끝납니다.
 let missedCount = 0;
 let gameState = "start";
+let gameStartedAt = 0;
+let finalElapsedMs = 0;
 let lastBiteTime = -Infinity;
 const cloneCooldown = 10000;
 const cloneDuration = 3000;
@@ -74,7 +76,8 @@ document.addEventListener("keydown", (event) => {
   preventGameKeyScroll(event);
   if (gameState === "start") {
     gameState = "playing";
-    nextCloneAt = performance.now() + cloneCooldown;
+    gameStartedAt = performance.now();
+    nextCloneAt = gameStartedAt + cloneCooldown;
   } else if ((gameState === "gameOver" || gameState === "gameClear") && event.code === "KeyR" && !event.repeat) {
     restartGame();
   } else if (gameState === "playing" && event.code === "KeyT" && !event.repeat) {
@@ -137,7 +140,9 @@ function resetNotes() {
 function restartGame() {
   lastBiteTime = -Infinity;
   clone = null;
-  nextCloneAt = performance.now() + cloneCooldown;
+  gameStartedAt = performance.now();
+  finalElapsedMs = 0;
+  nextCloneAt = gameStartedAt + cloneCooldown;
   noteBursts.length = 0;
   score = 0;
   missedCount = 0;
@@ -157,7 +162,15 @@ function touchesNote(x, y, note) {
     y + playerHeight >= note.y;
 }
 
-function finishGame(result) {
+function formatElapsedTime(elapsedMs) {
+  const totalSeconds = Math.floor(elapsedMs / 1000);
+  const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, "0");
+  const seconds = String(totalSeconds % 60).padStart(2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+function finishGame(result, now) {
+  finalElapsedMs = now - gameStartedAt;
   gameState = result;
   restartButton.hidden = false;
   if (score <= highScore) return;
@@ -206,7 +219,7 @@ function updateGame(now) {
         size: enemy.size,
       });
       if (score >= targetScore) {
-        finishGame("gameClear");
+        finishGame("gameClear", now);
         return;
       }
       continue;
@@ -216,7 +229,7 @@ function updateGame(now) {
     if (enemy.y >= canvas.height) {
       missedCount += 1;
       if (missedCount >= maxMisses) {
-        finishGame("gameOver");
+        finishGame("gameOver", now);
         return; // 게임이 끝난 프레임부터 나머지 이동과 판정을 멈춥니다.
       }
       enemy.x = Math.floor(Math.random() * laneCount) * laneWidth;
@@ -512,6 +525,7 @@ function gameLoop() {
   ctx.fillText(`점수: ${score}`, 10, 10);
   ctx.fillText(`놓친 노트: ${missedCount} / ${maxMisses}`, 10, 42);
   if (gameState === "playing") {
+    ctx.fillText(`경과 시간: ${formatElapsedTime(now - gameStartedAt)}`, 10, 74);
     const cooldown = Math.max(0, Math.ceil((nextCloneAt - now) / 1000));
     const cloneStatus = clone
       ? `분신 활동 중 · ${Math.ceil((clone.expiresAt - now) / 1000)}초`
@@ -540,6 +554,9 @@ function gameLoop() {
       ctx.fillStyle = "#fde68a";
       ctx.fillText(`최고 점수: ${highScore}`, canvas.width / 2, canvas.height / 2 + 55);
     }
+    ctx.font = "20px sans-serif";
+    ctx.fillStyle = "white";
+    ctx.fillText(`걸린 시간: ${formatElapsedTime(finalElapsedMs)}`, canvas.width / 2, canvas.height / 2 + 85);
   }
 
   drawDebug();

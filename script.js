@@ -9,6 +9,7 @@ const screenHeight = 600;
 const laneCount = 6;
 const laneWidth = screenWidth / laneCount;
 const dividerWidth = 2;
+const noteColor = "#38bdf8";
 const laneColors = ["#38bdf8", "#818cf8", "#f472b6", "#fb923c", "#a3e635", "#2dd4bf"];
 
 // ===== 적의 개수와 크기: 이 값을 바꾸면 한꺼번에 조절할 수 있습니다. =====
@@ -298,17 +299,15 @@ function drawStartScreen() {
 }
 
 function drawNote(note) {
-  const lane = Math.round(note.x / laneWidth);
   const x = note.x + 8;
   const width = laneWidth - 16;
   const height = 18;
   const y = note.y + (note.size - height) / 2;
-  const color = laneColors[lane];
 
   ctx.save();
   ctx.shadowColor = "rgba(203, 213, 225, 0.35)";
   ctx.shadowBlur = 5;
-  ctx.fillStyle = color;
+  ctx.fillStyle = noteColor;
   ctx.beginPath();
   ctx.roundRect(x, y, width, height, 5);
   ctx.fill();
@@ -339,7 +338,7 @@ function drawNoteBursts(now) {
     ctx.save();
     ctx.globalAlpha = opacity;
     ctx.fillStyle = "#fff7d6";
-    ctx.shadowColor = laneColors[Math.round(note.x / laneWidth)];
+    ctx.shadowColor = noteColor;
     ctx.shadowBlur = 10;
     ctx.fillRect(note.x + 10, centerY - 2, laneWidth - 20, 4);
 
